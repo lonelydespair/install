@@ -10,10 +10,8 @@ export PINNED_FRP_VERSION="0.72.1"
 export FRPS_VER="${PINNED_FRP_VERSION}"
 export FRPS_VER_32BIT="${PINNED_FRP_VERSION}"
 export FRPS_INIT="https://raw.githubusercontent.com/mvscode/frps-onekey/master/frps.init"
-export gitee_download_url="https://gitee.com/mvscode/frps-onekey/releases/download"
-export github_download_url="https://github.com/mvscode/frps-onekey/releases/download"
-export gitee_latest_version_api="https://gitee.com/api/v5/repos/mvscode/frps-onekey/releases/latest"
-export github_latest_version_api="https://api.github.com/repos/mvscode/frps-onekey/releases/latest"
+export github_download_url="https://github.com/fatedier/frp/releases/download"
+export github_latest_version_api="https://api.github.com/repos/fatedier/frp/releases/latest"
 
 # Program information
 program_name="frps"
@@ -223,33 +221,9 @@ fun_randstr(){
     echo ${strRandomPass}
 }
 fun_getServer(){
-    def_server_url="github"
-    echo ""
-    echo -e "Please select ${COLOR_PINK}${program_name} download${COLOR_END} url:"
-    echo -e "[1].gitee"
-    echo -e "[2].github (default)"
-    read -e -p "Enter your choice (1, 2 or exit. default [${def_server_url}]): " set_server_url
-    [ -z "${set_server_url}" ] && set_server_url="${def_server_url}"
-    case "${set_server_url}" in
-        1|[Ga][Ii][Tt][Ee][Ee])
-            program_download_url=${gitee_download_url};
-            choice=1
-            ;;
-        2|[Gg][Ii][Tt][Hh][Uu][Bb])
-            program_download_url=${github_download_url};
-            choice=2
-            ;;
-        [eE][xX][iI][tT])
-            exit 1
-            ;;
-        *)
-            program_download_url=${github_download_url}
-            choice=2
-            ;;
-    esac
-    echo    "-----------------------------------"
-    echo -e "       Your select: ${COLOR_YELLOW}${set_server_url}${COLOR_END}    "
-    echo    "-----------------------------------"
+    # Download frp release binaries from the official fatedier/frp repository.
+    program_download_url="${github_download_url}"
+    echo -e "Using official download source: ${COLOR_GREEN}${program_download_url}${COLOR_END}"
 }
 fun_getVer(){
     # Pinned version build: always use PINNED_FRP_VERSION instead of querying "latest".
