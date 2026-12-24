@@ -6,7 +6,7 @@ export PATH
 
 # Set environment variables
 # Pinned frp version (do not follow upstream "latest" automatically)
-export PINNED_FRP_VERSION="0.72.1"
+export PINNED_FRP_VERSION="0.72.1"   #更换安装版本
 export FRPS_VER="${PINNED_FRP_VERSION}"
 export FRPS_VER_32BIT="${PINNED_FRP_VERSION}"
 export FRPS_INIT="https://raw.githubusercontent.com/mvscode/frps-onekey/master/frps.init"
