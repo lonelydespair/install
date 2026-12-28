@@ -6,7 +6,7 @@ export PATH
 
 # Set environment variables
 # Pinned frp version (do not follow upstream "latest" automatically)
-export PINNED_FRP_VERSION="0.72.1"   #更换安装版本
+export PINNED_FRP_VERSION="0.72.1"
 export FRPS_VER="${PINNED_FRP_VERSION}"
 export FRPS_VER_32BIT="${PINNED_FRP_VERSION}"
 export FRPS_INIT="https://raw.githubusercontent.com/mvscode/frps-onekey/master/frps.init"
@@ -191,24 +191,27 @@ disable_selinux(){
 }
 pre_install_packs(){
     local wget_flag=''
+    local curl_flag=''
     local killall_flag=''
     local netstat_flag=''
     wget --version > /dev/null 2>&1
     wget_flag=$?
+    curl --version > /dev/null 2>&1
+    curl_flag=$?
     killall -V >/dev/null 2>&1
     killall_flag=$?
     netstat --version >/dev/null 2>&1
     netstat_flag=$?
-    if [[ ${wget_flag} -gt 1 ]] || [[ ${killall_flag} -gt 1 ]] || [[ ${netstat_flag} -gt 6 ]];then
+    if [[ ${wget_flag} -gt 1 ]] || [[ ${curl_flag} -gt 0 ]] || [[ ${killall_flag} -gt 1 ]] || [[ ${netstat_flag} -gt 6 ]];then
         echo -e "${COLOR_GREEN} Install support packs...${COLOR_END}"
     if [[ "${OS}" =~ ^(CentOS|RHEL|Fedora|Rocky|AlmaLinux)$ ]]; then
         if command -v dnf >/dev/null 2>&1; then
-            dnf install -y wget psmisc net-tools
+            dnf install -y wget curl psmisc net-tools
         else
-            yum install -y wget psmisc net-tools
+            yum install -y wget curl psmisc net-tools
         fi
     else
-        apt-get -y update && apt-get -y install wget psmisc net-tools
+        apt-get -y update && apt-get -y install wget curl psmisc net-tools
     fi
     fi
 }
@@ -233,6 +236,14 @@ fun_getVer(){
     echo "FRPS_VER set to: $FRPS_VER"
     program_latest_filename="frp_${FRPS_VER}_linux_${ARCHS}.tar.gz"
     program_latest_file_url="${program_download_url}/v${FRPS_VER}/${program_latest_filename}"
+    # Fallback mirrors for servers that cannot reach GitHub directly.
+    # gh-proxy.org is fastest for the ~14MB release tarball; mirrors serve the same official asset.
+    program_download_urls=(
+        "https://gh-proxy.org/${program_latest_file_url}"
+        "https://github.tbap.top/${program_latest_file_url}"
+        "https://ghproxy.net/${program_latest_file_url}"
+        "${program_latest_file_url}"
+    )
     if [ -z "${FRPS_VER}" ]; then
         echo -e "${COLOR_RED}Load network version failed!!!${COLOR_END}"
     else
@@ -240,31 +251,45 @@ fun_getVer(){
     fi
 }
 fun_download_file(){
-    # download
     if [ ! -s ${str_program_dir}/${program_name} ]; then
+        rm -fr ${program_latest_filename} ${program_latest_filename}.tmp frp_${FRPS_VER}_linux_${ARCHS}
+        echo -e "Downloading ${program_name}..."
+        local dl_ok=0
+        local dl_url=""
+        for dl_url in "${program_download_urls[@]}"; do
+            rm -f "${program_latest_filename}.tmp"
+            echo -e "  Trying: ${dl_url}"
+            # curl is used instead of wget so CentOS 7 (wget 1.14) stays compatible.
+            curl -fSLk --progress-bar --connect-timeout 10 --max-time 180 \
+                 --speed-time 30 --speed-limit 10240 \
+                 -o "${program_latest_filename}.tmp" "${dl_url}"
+            local dl_rc=$?
+            echo ""
+            if [ ${dl_rc} -ne 0 ] || [ ! -s "${program_latest_filename}.tmp" ]; then
+                echo -e "  ${COLOR_YELLOW}Source failed or timed out, trying next...${COLOR_END}"
+                continue
+            fi
+            # Verify the archive is a complete tar.gz containing the expected frps binary
+            if ! tar tzf "${program_latest_filename}.tmp" 2>/dev/null | grep -qx "frp_${FRPS_VER}_linux_${ARCHS}/frps"; then
+                echo -e "  ${COLOR_YELLOW}Downloaded archive invalid or incomplete, trying next...${COLOR_END}"
+                continue
+            fi
+            mv -f "${program_latest_filename}.tmp" "${program_latest_filename}"
+            dl_ok=1
+            break
+        done
+        if [ ${dl_ok} -ne 1 ]; then
+            rm -f "${program_latest_filename}.tmp"
+            echo -e " ${COLOR_RED}Download failed from all sources${COLOR_END}"
+            exit 1
+        fi
+        echo -e "Extracting ${program_name}..."
+        echo ""
+        tar xzf ${program_latest_filename}
+        mv frp_${FRPS_VER}_linux_${ARCHS}/frps ${str_program_dir}/${program_name}
         rm -fr ${program_latest_filename} frp_${FRPS_VER}_linux_${ARCHS}
-	echo -e "Downloading ${program_name}..."
-	echo ""
-        wget -q --no-check-certificate --show-progress --progress=bar:force:noscroll -O "${program_latest_filename}" "${program_latest_file_url}" 2>&1
-	echo ""		
-	if [ $? -ne 0 ]; then
-        echo -e " ${COLOR_RED}Download failed${COLOR_END}"
-	exit 1
     fi
-	
-    # Verify the downloaded file exists and is not empty
-    if [ ! -s ${program_latest_filename} ]; then
-      echo -e " ${COLOR_RED}Downloaded file is empty or not found${COLOR_END}"
-      exit 1
-    fi		
-      echo -e "Extracting ${program_name}..."
-      echo ""
-	  
-      tar xzf ${program_latest_filename}
-      mv frp_${FRPS_VER}_linux_${ARCHS}/frps ${str_program_dir}/${program_name}
-      rm -fr ${program_latest_filename} frp_${FRPS_VER}_linux_${ARCHS}
-    fi
-	
+
     chown root:root -R ${str_program_dir}
     if [ -s ${str_program_dir}/${program_name} ]; then
         [ ! -x ${str_program_dir}/${program_name} ] && chmod 755 ${str_program_dir}/${program_name}
