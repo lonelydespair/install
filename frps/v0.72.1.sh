@@ -236,14 +236,6 @@ fun_getVer(){
     echo "FRPS_VER set to: $FRPS_VER"
     program_latest_filename="frp_${FRPS_VER}_linux_${ARCHS}.tar.gz"
     program_latest_file_url="${program_download_url}/v${FRPS_VER}/${program_latest_filename}"
-    # Fallback mirrors for servers that cannot reach GitHub directly.
-    # gh-proxy.org is fastest for the ~14MB release tarball; mirrors serve the same official asset.
-    program_download_urls=(
-        "https://gh-proxy.org/${program_latest_file_url}"
-        "https://github.tbap.top/${program_latest_file_url}"
-        "https://ghproxy.net/${program_latest_file_url}"
-        "${program_latest_file_url}"
-    )
     if [ -z "${FRPS_VER}" ]; then
         echo -e "${COLOR_RED}Load network version failed!!!${COLOR_END}"
     else
@@ -254,35 +246,25 @@ fun_download_file(){
     if [ ! -s ${str_program_dir}/${program_name} ]; then
         rm -fr ${program_latest_filename} ${program_latest_filename}.tmp frp_${FRPS_VER}_linux_${ARCHS}
         echo -e "Downloading ${program_name}..."
-        local dl_ok=0
-        local dl_url=""
-        for dl_url in "${program_download_urls[@]}"; do
+        echo -e "  Source: ${program_latest_file_url}"
+        # curl is used instead of wget so CentOS 7 (wget 1.14) stays compatible.
+        curl -fSLk --progress-bar --connect-timeout 10 --max-time 180 \
+             --retry 2 --retry-delay 3 \
+             -o "${program_latest_filename}.tmp" "${program_latest_file_url}"
+        local dl_rc=$?
+        echo ""
+        if [ ${dl_rc} -ne 0 ] || [ ! -s "${program_latest_filename}.tmp" ]; then
             rm -f "${program_latest_filename}.tmp"
-            echo -e "  Trying: ${dl_url}"
-            # curl is used instead of wget so CentOS 7 (wget 1.14) stays compatible.
-            curl -fSLk --progress-bar --connect-timeout 10 --max-time 180 \
-                 --speed-time 30 --speed-limit 10240 \
-                 -o "${program_latest_filename}.tmp" "${dl_url}"
-            local dl_rc=$?
-            echo ""
-            if [ ${dl_rc} -ne 0 ] || [ ! -s "${program_latest_filename}.tmp" ]; then
-                echo -e "  ${COLOR_YELLOW}Source failed or timed out, trying next...${COLOR_END}"
-                continue
-            fi
-            # Verify the archive is a complete tar.gz containing the expected frps binary
-            if ! tar tzf "${program_latest_filename}.tmp" 2>/dev/null | grep -qx "frp_${FRPS_VER}_linux_${ARCHS}/frps"; then
-                echo -e "  ${COLOR_YELLOW}Downloaded archive invalid or incomplete, trying next...${COLOR_END}"
-                continue
-            fi
-            mv -f "${program_latest_filename}.tmp" "${program_latest_filename}"
-            dl_ok=1
-            break
-        done
-        if [ ${dl_ok} -ne 1 ]; then
-            rm -f "${program_latest_filename}.tmp"
-            echo -e " ${COLOR_RED}Download failed from all sources${COLOR_END}"
+            echo -e " ${COLOR_RED}Download failed from official source${COLOR_END}"
             exit 1
         fi
+        # Verify the archive is a complete tar.gz containing the expected frps binary
+        if ! tar tzf "${program_latest_filename}.tmp" 2>/dev/null | grep -qx "frp_${FRPS_VER}_linux_${ARCHS}/frps"; then
+            rm -f "${program_latest_filename}.tmp"
+            echo -e " ${COLOR_RED}Downloaded archive invalid or incomplete${COLOR_END}"
+            exit 1
+        fi
+        mv -f "${program_latest_filename}.tmp" "${program_latest_filename}"
         echo -e "Extracting ${program_name}..."
         echo ""
         tar xzf ${program_latest_filename}
