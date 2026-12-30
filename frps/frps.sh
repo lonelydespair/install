@@ -780,13 +780,8 @@ else
     fi
 }
 # ====== install server ======
-install_program_server_frps(){
-    [ ! -d ${str_program_dir} ] && mkdir -p ${str_program_dir}
-    cd ${str_program_dir}
-    echo "${program_name} install path:$PWD"
-
-    echo -n "config file for ${program_name} ..."
-    
+write_frps_config() {
+    local cfg="$1"
 # Build SSH Tunnel Gateway config lines
 if [ "${set_ssh_tunnel_gateway}" == "enable" ]; then
     ssh_tunnel_config="sshTunnelGateway.bindPort = ${set_ssh_tunnel_gateway_bind_port}"
@@ -812,7 +807,7 @@ fi
 
 # Write the configuration to the frps config file
 
-cat << EOF > "${str_program_dir}/${program_config_file}"
+cat << EOF > "$cfg"
 
 bindAddr = "0.0.0.0"
 bindPort = ${set_bind_port}
@@ -941,6 +936,16 @@ subDomainHost = "${set_subdomain_host}"
 # By default, this feature is disabled. It will be enabled if bindPort is greater than 0.
 ${ssh_tunnel_config}
 EOF
+}
+
+install_program_server_frps(){
+    [ ! -d ${str_program_dir} ] && mkdir -p ${str_program_dir}
+    cd ${str_program_dir}
+    echo "${program_name} install path:$PWD"
+
+    echo -n "config file for ${program_name} ..."
+    
+    write_frps_config "${str_program_dir}/${program_config_file}"
     echo " done"
 
 	echo -n "download ${program_name} ..."
@@ -1112,13 +1117,240 @@ show_frps_info(){
 }
 ############################### config ##################################
 configure_program_server_frps(){
-    if [ -s ${str_program_dir}/${program_config_file} ]; then
-        vi ${str_program_dir}/${program_config_file}
-    else
+    local cfg="${str_program_dir}/${program_config_file}"
+    if [ ! -s "$cfg" ]; then
         echo "${program_name} configuration file not found!"
-        exit 1
+        return 1
     fi
+
+    fun_frps
+    echo -e "${COLOR_GREEN}修改配置向导${COLOR_END}（直接回车保持当前值）"
+    echo ""
+
+    cfg_raw() {
+        local key="$1" f="$2" line
+        line=$(grep -E "^[[:space:]]*${key//./\\.}[[:space:]]*=" "$f" 2>/dev/null | head -n 1)
+        printf '%s' "${line#*=}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
+    }
+    cfg_str() {
+        local v
+        v=$(cfg_raw "$1" "$2")
+        v="${v#\"}"; v="${v%\"}"
+        printf '%s' "$v"
+    }
+    ask_text() {
+        local prompt="$1" def="$2" ans
+        read -r -p "${prompt} [当前: ${def}]（回车保持）: " ans
+        printf '%s' "${ans:-$def}"
+    }
+    ask_port() {
+        local prompt="$1" def="$2" ans
+        while true; do
+            read -r -p "${prompt} [1-65535]（当前: ${def}，回车保持）: " ans
+            ans="${ans:-$def}"
+            if [[ "$ans" =~ ^[0-9]+$ ]] && (( ans >= 1 && ans <= 65535 )); then printf '%s' "$ans"; return; fi
+            echo "端口号无效，请输入 1-65535 的数字。" >&2
+        done
+    }
+    ask_port0() {
+        local prompt="$1" def="$2" ans
+        while true; do
+            read -r -p "${prompt} [0-65535，0=关闭]（当前: ${def}，回车保持）: " ans
+            ans="${ans:-$def}"
+            if [[ "$ans" =~ ^[0-9]+$ ]] && (( ans >= 0 && ans <= 65535 )); then printf '%s' "$ans"; return; fi
+            echo "端口号无效，请输入 0-65535 的数字。" >&2
+        done
+    }
+    ask_num() {
+        local prompt="$1" def="$2" max="$3" ans
+        while true; do
+            read -r -p "${prompt} [1-${max}]（当前: ${def}，回车保持）: " ans
+            ans="${ans:-$def}"
+            if [[ "$ans" =~ ^[0-9]+$ ]] && (( ans >= 1 && ans <= max )); then printf '%s' "$ans"; return; fi
+            echo "输入无效，请输入 1-${max} 的数字。" >&2
+        done
+    }
+    ask_toggle() {
+        local prompt="$1" def="$2" ans state
+        if [ "$def" = "1" ]; then state="启用"; else state="关闭"; fi
+        read -r -p "${prompt} [y/n]（当前: ${state}，回车保持）: " ans
+        case "$ans" in
+            [yY]*) printf '1' ;;
+            [nN]*) printf '0' ;;
+            *) printf '%s' "$def" ;;
+        esac
+    }
+
+    local cur_kcp cur_quic cur_ssh cur_tls cur_ssh_enabled
+
+    set_bind_port=$(ask_port "bindPort（frp 服务端口）" "$(cfg_raw bindPort "$cfg")")
+    set_vhost_http_port=$(ask_port0 "vhostHTTPPort（HTTP 虚拟主机端口）" "$(cfg_raw vhostHTTPPort "$cfg")")
+    set_vhost_https_port=$(ask_port0 "vhostHTTPSPort（HTTPS 虚拟主机端口）" "$(cfg_raw vhostHTTPSPort "$cfg")")
+    set_dashboard_port=$(ask_port "webServer.port（Dashboard 端口）" "$(cfg_raw webServer.port "$cfg")")
+    set_dashboard_user=$(ask_text "webServer.user（Dashboard 用户名）" "$(cfg_str webServer.user "$cfg")")
+    set_dashboard_pwd=$(ask_text "webServer.password（Dashboard 密码）" "$(cfg_str webServer.password "$cfg")")
+    set_token=$(ask_text "auth.token（连接令牌）" "$(cfg_str auth.token "$cfg")")
+    set_subdomain_host=$(ask_text "subDomainHost（子域名主机，可留空）" "$(cfg_str subDomainHost "$cfg")")
+    set_max_pool_count=$(ask_num "transport.maxPoolCount（连接池上限）" "$(cfg_raw transport.maxPoolCount "$cfg")" 1000)
+    local cur_tcp_mux_def=1
+    if [ "$(cfg_raw transport.tcpMux "$cfg")" = "false" ]; then cur_tcp_mux_def=0; fi
+    if [ "$(ask_toggle "transport.tcpMux（TCP 多路复用）" "$cur_tcp_mux_def")" = "1" ]; then
+        set_tcp_mux="true"
+    else
+        set_tcp_mux="false"
+    fi
+
+    echo ""
+    echo "日志级别：1=info  2=warn  3=error  4=debug  5=trace"
+    local cur_level lv_choice
+    cur_level=$(cfg_str log.level "$cfg"); cur_level=${cur_level:-info}
+    read -r -p "选择日志级别（当前: ${cur_level}，回车保持）: " lv_choice
+    case "$lv_choice" in
+        1|info|INFO) str_log_level="info" ;;
+        2|warn|WARN) str_log_level="warn" ;;
+        3|error|ERROR) str_log_level="error" ;;
+        4|debug|DEBUG) str_log_level="debug" ;;
+        5|trace|TRACE) str_log_level="trace" ;;
+        "") str_log_level="$cur_level" ;;
+        *) str_log_level="$cur_level"; echo "无效选择，保持 ${cur_level}。" ;;
+    esac
+    set_log_max_days=$(ask_num "log.maxDays（日志保留天数）" "$(cfg_raw log.maxDays "$cfg")" 365)
+    local cur_log_to cur_log_enabled
+    cur_log_to=$(cfg_str log.to "$cfg")
+    if [ "$cur_log_to" = "/dev/null" ] || [ -z "$cur_log_to" ]; then cur_log_enabled=0; else cur_log_enabled=1; fi
+    if [ "$(ask_toggle "log.to（写入日志文件）" "$cur_log_enabled")" = "1" ]; then
+        str_log_file="./frps.log"; str_log_file_flag="enable"
+    else
+        str_log_file="/dev/null"; str_log_file_flag="disable"
+    fi
+
+    cur_kcp=$(cfg_raw kcpBindPort "$cfg")
+    cur_quic=$(cfg_raw quicBindPort "$cfg")
+    local cur_trans_enabled=0
+    if [ -n "$cur_kcp" ] && [ "$cur_kcp" != "0" ]; then cur_trans_enabled=1; fi
+    if [ -n "$cur_quic" ] && [ "$cur_quic" != "0" ]; then cur_trans_enabled=1; fi
+    if [ "$(ask_toggle "传输协议支持（KCP/QUIC）" "$cur_trans_enabled")" = "1" ]; then
+        set_transport_protocol="enable"
+        local def_kcp="$set_bind_port" def_quic="$set_vhost_https_port"
+        if [ -n "$cur_kcp" ] && [ "$cur_kcp" != "0" ]; then def_kcp="$cur_kcp"; fi
+        if [ -n "$cur_quic" ] && [ "$cur_quic" != "0" ]; then def_quic="$cur_quic"; fi
+        [ "$def_quic" = "0" ] && def_quic="443"
+        set_kcp_bind_port=$(ask_port "kcpBindPort（KCP 端口）" "$def_kcp")
+        set_quic_bind_port=$(ask_port "quicBindPort（QUIC 端口）" "$def_quic")
+    else
+        set_transport_protocol="disable"
+        set_kcp_bind_port=0
+        set_quic_bind_port=0
+    fi
+
+    cur_ssh=$(cfg_raw sshTunnelGateway.bindPort "$cfg")
+    if [ -n "$cur_ssh" ] && [ "$cur_ssh" != "0" ]; then cur_ssh_enabled=1; else cur_ssh_enabled=0; fi
+    if [ "$(ask_toggle "SSH Tunnel Gateway（SSH 隧道网关）" "$cur_ssh_enabled")" = "1" ]; then
+        set_ssh_tunnel_gateway="enable"
+        local def_ssh="$cur_ssh"
+        [ -z "$def_ssh" ] || [ "$def_ssh" = "0" ] && def_ssh="2200"
+        set_ssh_tunnel_gateway_bind_port=$(ask_port "sshTunnelGateway.bindPort（SSH 隧道端口）" "$def_ssh")
+        set_ssh_private_key_file=$(ask_text "sshTunnelGateway.privateKeyFile（可留空自动生成）" "$(cfg_str sshTunnelGateway.privateKeyFile "$cfg")")
+        set_ssh_authorized_keys_file=$(ask_text "sshTunnelGateway.authorizedKeysFile（可留空允许全部）" "$(cfg_str sshTunnelGateway.authorizedKeysFile "$cfg")")
+    else
+        set_ssh_tunnel_gateway="disable"
+        set_ssh_tunnel_gateway_bind_port=0
+        set_ssh_private_key_file=""
+        set_ssh_authorized_keys_file=""
+    fi
+
+    cur_tls=$(cfg_str webServer.tls.certFile "$cfg")
+    local cur_tls_enabled=0
+    if [ -n "$cur_tls" ]; then cur_tls_enabled=1; fi
+    if [ "$(ask_toggle "webServer TLS（Dashboard 使用 HTTPS）" "$cur_tls_enabled")" = "1" ]; then
+        local def_cert def_key
+        def_cert="${cur_tls:-/etc/pki/tls/frp/frps/frps.crt}"
+        def_key="$(cfg_str webServer.tls.keyFile "$cfg")"
+        [ -z "$def_key" ] && def_key="/etc/pki/tls/frp/frps/frps.key"
+        set_webserver_tls_cert_file=$(ask_text "webServer.tls.certFile（证书路径）" "$def_cert")
+        set_webserver_tls_key_file=$(ask_text "webServer.tls.keyFile（私钥路径）" "$def_key")
+        if [ -f "$set_webserver_tls_cert_file" ] && [ -f "$set_webserver_tls_key_file" ]; then
+            set_webserver_tls="enable"
+        else
+            echo ""
+            echo -e "${COLOR_RED}证书或私钥文件不存在，本次不启用 TLS（将保持关闭）。${COLOR_END}"
+            set_webserver_tls="disable"
+            set_webserver_tls_cert_file=""
+            set_webserver_tls_key_file=""
+        fi
+    else
+        set_webserver_tls="disable"
+        set_webserver_tls_cert_file=""
+        set_webserver_tls_key_file=""
+    fi
+
+    echo ""
+    echo "============== 请核对修改后的配置 =============="
+    echo -e "Bind port          : ${COLOR_GREEN}${set_bind_port}${COLOR_END}"
+    echo -e "vhost http port    : ${COLOR_GREEN}${set_vhost_http_port}${COLOR_END}"
+    echo -e "vhost https port   : ${COLOR_GREEN}${set_vhost_https_port}${COLOR_END}"
+    echo -e "Dashboard port     : ${COLOR_GREEN}${set_dashboard_port}${COLOR_END}"
+    echo -e "Dashboard user     : ${COLOR_GREEN}${set_dashboard_user}${COLOR_END}"
+    echo -e "Dashboard password : ${COLOR_GREEN}${set_dashboard_pwd}${COLOR_END}"
+    echo -e "token              : ${COLOR_GREEN}${set_token}${COLOR_END}"
+    echo -e "subdomain_host     : ${COLOR_GREEN}${set_subdomain_host}${COLOR_END}"
+    echo -e "tcp mux            : ${COLOR_GREEN}${set_tcp_mux}${COLOR_END}"
+    echo -e "Max Pool count     : ${COLOR_GREEN}${set_max_pool_count}${COLOR_END}"
+    echo -e "Log level          : ${COLOR_GREEN}${str_log_level}${COLOR_END}"
+    echo -e "Log max days       : ${COLOR_GREEN}${set_log_max_days}${COLOR_END}"
+    echo -e "Log file           : ${COLOR_GREEN}${str_log_file_flag}${COLOR_END}"
+    echo -e "transport protocol : ${COLOR_GREEN}${set_transport_protocol}${COLOR_END}"
+    echo -e "kcp bind port      : ${COLOR_GREEN}${set_kcp_bind_port}${COLOR_END}"
+    echo -e "quic bind port     : ${COLOR_GREEN}${set_quic_bind_port}${COLOR_END}"
+    echo -e "SSH Tunnel Gateway : ${COLOR_GREEN}${set_ssh_tunnel_gateway}${COLOR_END}"
+    if [ "${set_ssh_tunnel_gateway}" = "enable" ]; then
+        echo -e "SSH tunnel port    : ${COLOR_GREEN}${set_ssh_tunnel_gateway_bind_port}${COLOR_END}"
+    fi
+    echo -e "webServer TLS      : ${COLOR_GREEN}${set_webserver_tls}${COLOR_END}"
+    echo "================================================"
+    echo ""
+    local confirm
+    read -r -p "确认保存并重启 frps？[y/n]（直接回车默认保存）: " confirm
+    case "$confirm" in
+        ""|[yY]|[yY][eE][sS]) ;;
+        *) echo "已取消，未修改配置。"; return 0 ;;
+    esac
+
+    local backup_cfg="${cfg}.bak-$(date +%Y%m%d%H%M%S)"
+    cp -a "$cfg" "$backup_cfg" || { echo -e "${COLOR_RED}备份配置失败，已中止。${COLOR_END}"; return 1; }
+    echo -e "${COLOR_GREEN}已备份原配置至: ${backup_cfg}${COLOR_END}"
+
+    write_frps_config "$cfg" || { echo -e "${COLOR_RED}写入配置失败，正在还原...${COLOR_END}"; cp -a "$backup_cfg" "$cfg"; return 1; }
+
+    if [ -x "$program_init" ]; then
+        # 切到程序目录再重启，保证配置里的相对日志路径（./frps.log）落在正确位置
+        ( cd "$str_program_dir" 2>/dev/null || cd /; "$program_init" restart >/dev/null 2>&1 || "$program_init" start >/dev/null 2>&1 )
+        local wait_i=0
+        while [ "$wait_i" -lt 25 ] && ! pgrep -x "$program_name" >/dev/null 2>&1; do
+            sleep 0.2
+            wait_i=$((wait_i + 1))
+        done
+        if pgrep -x "$program_name" >/dev/null 2>&1; then
+            echo -e "${COLOR_GREEN}配置已保存，frps 已重启并正常运行。${COLOR_END}"
+        else
+            echo -e "${COLOR_RED}新配置下 frps 启动失败，正在还原原配置并重启...${COLOR_END}"
+            cp -a "$backup_cfg" "$cfg"
+            ( cd "$str_program_dir" 2>/dev/null || cd /; "$program_init" restart >/dev/null 2>&1 || "$program_init" start >/dev/null 2>&1 )
+            wait_i=0
+            while [ "$wait_i" -lt 25 ] && ! pgrep -x "$program_name" >/dev/null 2>&1; do
+                sleep 0.2
+                wait_i=$((wait_i + 1))
+            done
+            echo -e "${COLOR_YELLOW}已还原到修改前的配置。${COLOR_END}"
+            return 1
+        fi
+    else
+        echo -e "${COLOR_YELLOW}配置已保存（未检测到 frps 服务，跳过重启）。${COLOR_END}"
+    fi
+    echo "可回到主菜单选「查看运行信息」确认新配置。"
+    return 0
 }
+
 ############################### uninstall ##################################
 uninstall_program_server_frps(){
     fun_frps
@@ -1282,12 +1514,44 @@ run_action() {
         update_program_server_frps 2>&1 | tee /root/${program_name}-update.log
         rc=${PIPESTATUS[0]}
         ;;
+    start|stop|restart|status|version)
+        service_ctl "$act"
+        rc=$?
+        ;;
     *)
         fun_frps
         echo "Arguments error! [$act ]"
-        echo "Usage: $(basename "$0") {install|uninstall|update|config|info}"
+        echo "Usage: $(basename "$0") {install|uninstall|update|config|info|start|stop|restart|status|version}"
         rc=1
         ;;
+    esac
+    return ${rc}
+}
+
+service_ctl() {
+    local act="$1" rc=0
+    if ! is_frps_installed; then
+        echo "尚未安装 frps，请先选择「安装 / 重装 frps」。"
+        return 1
+    fi
+    case "$act" in
+        start|stop|restart)
+            # 切到程序目录再操作，保证配置中相对路径（./frps.log）落在正确位置
+            ( cd "$str_program_dir" 2>/dev/null || cd /; "$program_init" "$act" )
+            rc=$?
+            ;;
+        status)
+            "$program_init" status
+            rc=$?
+            ;;
+        version)
+            if [ -x "${str_program_dir}/${program_name}" ]; then
+                "${str_program_dir}/${program_name}" --version
+            else
+                "$program_init" version
+            fi
+            rc=$?
+            ;;
     esac
     return ${rc}
 }
@@ -1329,19 +1593,29 @@ interactive_menu() {
         echo "  2. 修改配置"
         echo "  3. 查看运行信息"
         echo "  4. 升级"
-        echo "  5. 卸载"
+        echo "  5. 启动 frps"
+        echo "  6. 停止 frps"
+        echo "  7. 重启 frps"
+        echo "  8. 查看运行状态"
+        echo "  9. 查看版本"
+        echo " 10. 卸载 frps"
         echo "  0. 退出"
         echo "----------------------------------------------------"
-        read -r -p "请选择 [0-5]: " choice || exit 0
+        read -r -p "请选择 [0-10]: " choice || exit 0
         case "$choice" in
             1) cmd="install" ;;
             2) cmd="config" ;;
             3) cmd="info" ;;
             4) cmd="update" ;;
-            5) cmd="uninstall" ;;
+            5) cmd="start" ;;
+            6) cmd="stop" ;;
+            7) cmd="restart" ;;
+            8) cmd="status" ;;
+            9) cmd="version" ;;
+            10) cmd="uninstall" ;;
             0|q|Q) exit 0 ;;
             "") continue ;;
-            *) echo "无效选项，请输入 0-5。"; sleep 1; continue ;;
+            *) echo "无效选项，请输入 0-10。"; sleep 1; continue ;;
         esac
         echo
         # 子壳内执行：各动作内部的 exit 只结束本次动作，不会退出整个菜单
