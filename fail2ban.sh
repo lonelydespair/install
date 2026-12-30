@@ -1418,6 +1418,9 @@ do_install() {
         pause_menu
         return 0
     fi
+    local ans
+    ans=$(ask "即将安装并启用 Fail2Ban（默认 3 次 / 10 分钟 / 24 小时，保持当前 SSH 端口）。确认安装？[y/N]: ")
+    [[ "$ans" =~ ^[yY]$ ]] || { info "已取消安装。"; return 0; }
     run_installer "$@"
     local rc=$?
     echo
@@ -1553,34 +1556,33 @@ main_menu() {
         echo -e "${CYAN}====================================================${PLAIN}"
         show_state
         echo "----------------------------------------------------"
-        echo "  1. 监控与端口"
-        echo "  2. 封禁策略"
-        echo "  3. IP 与白名单"
-        echo "  4. 日志与诊断"
-        echo "  5. 服务管理"
-        echo "----------------------------------------------------"
-        echo "  6. 安装 Fail2Ban（已安装时会跳过）"
-        echo "  7. 卸载 Fail2Ban（清理全部配置与残留，不备份）"
+        echo "  1. 安装 Fail2Ban"
+        echo "  2. 监控与端口"
+        echo "  3. 封禁策略"
+        echo "  4. IP 与白名单"
+        echo "  5. 日志与诊断"
+        echo "  6. 服务管理"
+        echo "  7. 卸载 Fail2Ban"
         echo "  0. 退出"
         echo "----------------------------------------------------"
         choice=$(ask "请选择 [0-7]: ")
         echo
         case "$choice" in
-            1|2|3|4|5)
+            2|3|4|5|6)
                 if ! is_installed; then
-                    warn "尚未安装 Fail2Ban，请先选择 6 安装。"
+                    warn "尚未安装 Fail2Ban，请先选择 1 安装。"
                     pause_menu
                     continue
                 fi
                 case "$choice" in
-                    1) menu_category jails ;;
-                    2) menu_category policy ;;
-                    3) menu_category addresses ;;
-                    4) menu_category diagnostics ;;
-                    5) menu_category service ;;
+                    2) menu_category jails ;;
+                    3) menu_category policy ;;
+                    4) menu_category addresses ;;
+                    5) menu_category diagnostics ;;
+                    6) menu_category service ;;
                 esac
                 ;;
-            6) do_install ;;
+            1) do_install ;;
             7) do_uninstall; exit 0 ;;
             0|q|Q) exit 0 ;;
             "") ;;
