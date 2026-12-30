@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # Fail2Ban 一站式工具（单文件整合版）
-#   - 安装/初始配置   ：整合自 violetaini/fail2ban-installer（install.sh）
+#   - 安装 / 初始配置：整合自 violetaini/fail2ban-installer（install.sh）
 #   - 管理面板        ：整合自 Kequans/fail2ban-panel（f2b_panel_zh.sh v1.6，MIT）
 #   - 卸载清理        ：整合并增强（停服务、卸载软件包、清面板补丁与残留文件，不备份）
 #
@@ -1407,15 +1407,8 @@ run_installer() {
 }
 
 run_panel() {
-    if ! is_installed; then
-        warn "还未安装 Fail2Ban，请先安装。"
-        return 1
-    fi
-    if has_tty; then
-        bash "$WORKDIR/panel.sh" < /dev/tty
-    else
-        bash "$WORKDIR/panel.sh"
-    fi
+    # 已废弃：面板功能改为直接并入首页菜单（见 main_menu）
+    main_menu
 }
 
 do_install() {
@@ -1434,11 +1427,7 @@ do_install() {
         err "安装流程异常退出（返回码 $rc），请查看上面的输出。"
     fi
     if is_installed; then
-        local ans
-        ans=$(ask "是否现在进入管理面板？[y/N]: ")
-        if [[ "$ans" =~ ^[yY]$ ]]; then
-            run_panel
-        fi
+        ok "安装已完成，回到首页即可使用上方管理菜单。"
     fi
     pause_menu
     return 0
@@ -1533,6 +1522,73 @@ do_uninstall() {
     return 0
 }
 
+# 载入面板函数（source 方式，不启动面板自带菜单），把管理功能直接并入首页
+set +u
+# shellcheck disable=SC1090
+source "$WORKDIR/panel.sh"
+
+panel_checked=false
+panel_check_once() {
+    if is_installed && [[ "$panel_checked" == false ]]; then
+        local check_out
+        # 静默自检：通过不打印；不通过才打印原因与提示
+        if ! check_out=$(ensure_ipv6_default 2>&1); then
+            printf '%s\n' "$check_out"
+            warn "配置自检未通过，请先修正后再修改参数。"
+        fi
+        panel_checked=true
+    fi
+}
+
+main_menu() {
+    local choice
+    while true; do
+        if ! is_installed; then
+            panel_checked=false
+        fi
+        panel_check_once
+        clear 2>/dev/null || true
+        echo -e "${CYAN}====================================================${PLAIN}"
+        echo -e "${CYAN}        Fail2Ban 一站式工具（安装 / 管理 / 卸载）      ${PLAIN}"
+        echo -e "${CYAN}====================================================${PLAIN}"
+        show_state
+        echo "----------------------------------------------------"
+        echo "  1. 监控与端口"
+        echo "  2. 封禁策略"
+        echo "  3. IP 与白名单"
+        echo "  4. 日志与诊断"
+        echo "  5. 服务管理"
+        echo "----------------------------------------------------"
+        echo "  6. 安装 Fail2Ban（已安装时会跳过）"
+        echo "  7. 卸载 Fail2Ban（清理全部配置与残留，不备份）"
+        echo "  0. 退出"
+        echo "----------------------------------------------------"
+        choice=$(ask "请选择 [0-7]: ")
+        echo
+        case "$choice" in
+            1|2|3|4|5)
+                if ! is_installed; then
+                    warn "尚未安装 Fail2Ban，请先选择 6 安装。"
+                    pause_menu
+                    continue
+                fi
+                case "$choice" in
+                    1) menu_category jails ;;
+                    2) menu_category policy ;;
+                    3) menu_category addresses ;;
+                    4) menu_category diagnostics ;;
+                    5) menu_category service ;;
+                esac
+                ;;
+            6) do_install ;;
+            7) do_uninstall; exit 0 ;;
+            0|q|Q) exit 0 ;;
+            "") ;;
+            *) warn "无效选项，请输入 0-7。"; pause_menu ;;
+        esac
+    done
+}
+
 # --- 直接命令模式 ---
 case "${1:-}" in
     install|i)
@@ -1557,7 +1613,7 @@ case "${1:-}" in
             err "尚未安装 Fail2Ban，请先运行: bash $0 install"
             exit 1
         fi
-        run_panel
+        main_menu
         exit 0
         ;;
     uninstall|remove|u)
@@ -1579,33 +1635,4 @@ case "${1:-}" in
 esac
 
 # --- 交互主菜单 ---
-while true; do
-    clear 2>/dev/null || true
-    echo -e "${CYAN}====================================================${PLAIN}"
-    echo -e "${CYAN}        Fail2Ban 一站式工具（安装 / 管理 / 卸载）      ${PLAIN}"
-    echo -e "${CYAN}====================================================${PLAIN}"
-    show_state
-    echo "----------------------------------------------------"
-    echo "  1. 安装 Fail2Ban（已安装时会跳过）"
-    echo "  2. 打开管理面板（改参数 / 解封 / 白名单 / 日志）"
-    echo "  3. 卸载 Fail2Ban（清理全部配置与残留，不备份）"
-    echo "  0. 退出"
-    echo "----------------------------------------------------"
-    choice=$(ask "请选择 [0-3]: ")
-    echo
-    case "$choice" in
-        1) do_install ;;
-        2)
-            if is_installed; then
-                run_panel
-            else
-                warn "尚未安装 Fail2Ban，请先选择 1 安装。"
-                pause_menu
-            fi
-            ;;
-        3) do_uninstall; pause_menu ;;
-        0|q|Q) exit 0 ;;
-        "") ;;
-        *) warn "无效选项，请输入 0-3。"; pause_menu ;;
-    esac
-done
+main_menu
