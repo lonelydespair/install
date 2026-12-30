@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # Fail2Ban 一站式工具（单文件整合版）
-#   - 安装 / 初始配置：整合自 violetaini/fail2ban-installer（install.sh）
+#   - 安装/初始配置   ：整合自 violetaini/fail2ban-installer（install.sh）
 #   - 管理面板        ：整合自 Kequans/fail2ban-panel（f2b_panel_zh.sh v1.6，MIT）
-#   - 卸载清理        ：整合并增强（先备份、再卸载、清面板补丁与残留文件）
+#   - 卸载清理        ：整合并增强（停服务、卸载软件包、清面板补丁与残留文件，不备份）
 #
 # 用法：
 #   bash f2b.sh                  交互菜单（安装 / 管理 / 卸载）
-#   bash f2b.sh install [参数]   直接安装（参数同原安装脚本，如 -y / -p 2222 / -b 3600 / -m 5 / -w IP）
+#   bash f2b.sh install [参数]   直接安装（参数同原安装脚本；已安装时跳过，加 --force 可强制重装）
 #   bash f2b.sh manage           直接进入管理面板
 #   bash f2b.sh uninstall [-y]   直接卸载（-y 跳过确认）
 # ==============================================================================
@@ -30,14 +30,15 @@ usage() {
     cat << 'EOF'
 用法:
   bash f2b.sh                  交互菜单（安装 / 管理 / 卸载）
-  bash f2b.sh install [参数]   直接安装（参数同原安装脚本）
+  bash f2b.sh install [参数]   直接安装（参数同原安装脚本；已安装时跳过，加 --force 可强制重装）
        -p, --port <端口>        指定 SSH 端口（与当前不同会自动修改并防护）
        -b, --bantime <秒>       封禁时长，默认 86400（24 小时）
        -m, --maxretry <次数>    最大失败次数，默认 3
        -w, --whitelist <IP>     追加白名单（逗号或空格分隔）
        -y, --non-interactive    非交互安装（保持当前端口、默认参数）
+       --force                  已安装时仍强制重装
   bash f2b.sh manage           直接进入管理面板
-  bash f2b.sh uninstall [-y]   直接卸载（-y 跳过确认）
+  bash f2b.sh uninstall [-y]   直接卸载（-y 跳过确认；直接清理，不做备份）
 EOF
 }
 
@@ -1323,8 +1324,12 @@ menu_category() {
 menu_main() {
     local choice
     check_install || return 1
-    ensure_ipv6_default
-    pause_panel
+    # 启动自检静默执行：通过时不打印、不等待；不通过时打印原因并提示，仍进入菜单
+    local check_out
+    if ! check_out=$(ensure_ipv6_default 2>&1); then
+        printf '%s\n' "$check_out"
+        message 'Configuration check failed; fix it before changing settings.' '配置自检未通过，请先修正后再修改参数。'
+    fi
     while true; do
         menu_header
         printf '%s
@@ -1415,10 +1420,10 @@ run_panel() {
 
 do_install() {
     if is_installed; then
-        warn "检测到已安装 Fail2Ban。"
-        local ans
-        ans=$(ask "继续安装流程会重新生成主配置（面板里改过的参数仍然优先生效）。继续？[y/N]: ")
-        [[ "$ans" =~ ^[yY]$ ]] || return 0
+        info "已安装 Fail2Ban，直接使用现有配置，不会重新生成。"
+        info "如需调整参数请用管理面板；如需重装，请先卸载再安装。"
+        pause_menu
+        return 0
     fi
     run_installer "$@"
     local rc=$?
@@ -1435,6 +1440,7 @@ do_install() {
             run_panel
         fi
     fi
+    pause_menu
     return 0
 }
 
@@ -1453,7 +1459,7 @@ do_uninstall() {
     echo "  - 主配置（jail.local 等）"
     echo "  - 管理面板写入的覆盖配置（jail.d / fail2ban.d 下的面板补丁）"
     echo "  - 运行文件、封禁数据库与日志"
-    echo -e "${YELLOW}以上配置会先完整备份到 /root，可随时手动恢复。${PLAIN}"
+    echo -e "${YELLOW}注意：配置会被直接删除，不做备份。${PLAIN}"
 
     if [[ "$assume_yes" != true ]]; then
         local ans
@@ -1473,19 +1479,7 @@ do_uninstall() {
         service fail2ban stop 2>/dev/null || true
     fi
 
-    # 2. 备份现有配置
-    local backup_dir=""
-    if [[ -d /etc/fail2ban ]]; then
-        backup_dir="/root/fail2ban_backup_$(date +%Y%m%d%H%M%S)"
-        if cp -a /etc/fail2ban "$backup_dir"; then
-            info "配置已备份至: $backup_dir"
-        else
-            err "备份失败，已中止卸载，未做任何删除。"
-            return 1
-        fi
-    fi
-
-    # 3. 卸载程序包
+    # 2. 卸载程序包
     local os_id="" pkg_mgr=""
     if [[ -f /etc/os-release ]]; then
         # shellcheck disable=SC1091
@@ -1519,12 +1513,12 @@ do_uninstall() {
         *) warn "未识别包管理器，跳过软件包卸载，仅清理文件。" ;;
     esac
 
-    # 4. 清理残留（配置文件已在上方完整备份）
+    # 3. 清理残留
     info "正在清理残留文件..."
     rm -rf /run/fail2ban /var/run/fail2ban /var/lib/fail2ban /etc/fail2ban
     rm -f /var/log/fail2ban.log /var/log/fail2ban.log.* 2>/dev/null || true
 
-    # 5. 防火墙规则链残留提示（不自动改动防火墙）
+    # 4. 防火墙规则链残留提示（不自动改动防火墙）
     if command -v iptables >/dev/null 2>&1; then
         if iptables -S 2>/dev/null | grep -q 'f2b-'; then
             warn "防火墙里仍残留 fail2ban 规则链（服务停止时一般会自动清掉，重启后会消失）。"
@@ -1536,7 +1530,6 @@ do_uninstall() {
     else
         ok "Fail2Ban 已卸载并清理完成。"
     fi
-    [[ -n "$backup_dir" ]] && info "原配置备份在: $backup_dir"
     return 0
 }
 
@@ -1544,8 +1537,17 @@ do_uninstall() {
 case "${1:-}" in
     install|i)
         shift
+        force_reinstall=false
+        if [[ "${1:-}" == "--force" || "${1:-}" == "-f" ]]; then
+            force_reinstall=true
+            shift
+        fi
+        if is_installed && [[ "$force_reinstall" != true ]]; then
+            ok "已安装 Fail2Ban，直接使用现有配置，不重新生成（如需强制重装请加 --force）。"
+            exit 0
+        fi
         if is_installed; then
-            warn "检测到已安装 Fail2Ban，仍继续执行安装流程（会重新生成主配置，面板改过的参数仍然优先）。"
+            warn "强制重装：将重新生成主配置（面板改过的参数仍然优先）。"
         fi
         run_installer "$@"
         exit $?
@@ -1584,9 +1586,9 @@ while true; do
     echo -e "${CYAN}====================================================${PLAIN}"
     show_state
     echo "----------------------------------------------------"
-    echo "  1. 安装 / 重新配置 Fail2Ban"
+    echo "  1. 安装 Fail2Ban（已安装时会跳过）"
     echo "  2. 打开管理面板（改参数 / 解封 / 白名单 / 日志）"
-    echo "  3. 卸载 Fail2Ban（含配置备份与残留清理）"
+    echo "  3. 卸载 Fail2Ban（清理全部配置与残留，不备份）"
     echo "  0. 退出"
     echo "----------------------------------------------------"
     choice=$(ask "请选择 [0-3]: ")
@@ -1607,4 +1609,3 @@ while true; do
         *) warn "无效选项，请输入 0-3。"; pause_menu ;;
     esac
 done
-
