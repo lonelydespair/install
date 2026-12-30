@@ -32,7 +32,7 @@ usage() {
   bash f2b.sh                  交互菜单（安装 / 管理 / 卸载）
   bash f2b.sh install [参数]   直接安装（参数同原安装脚本；已安装时跳过，加 --force 可强制重装）
        -p, --port <端口>        指定 SSH 端口（与当前不同会自动修改并防护）
-       -b, --bantime <秒>       封禁时长，默认 86400（24 小时）
+       -b, --bantime <秒>       封禁时长，默认 2592000（30 天）
        -m, --maxretry <次数>    最大失败次数，默认 3
        -w, --whitelist <IP>     追加白名单（逗号或空格分隔）
        -y, --non-interactive    非交互安装（保持当前端口、默认参数）
@@ -97,8 +97,8 @@ warn()  { echo -e "${YELLOW}[WARN]${PLAIN} $*"; }
 err()   { echo -e "${RED}[ERROR]${PLAIN} $*" >&2; }
 
 # 默认安全参数
-DEFAULT_BANTIME=86400     # 封禁时长：24小时 (秒)
-DEFAULT_FINDTIME=600      # 统计周期：10分钟 (秒)
+DEFAULT_BANTIME=2592000   # 封禁时长：30天 (秒)
+DEFAULT_FINDTIME=300      # 统计周期：5分钟 (秒)
 DEFAULT_MAXRETRY=3        # 最大失败次数：3次
 CUSTOM_PORT=""
 CUSTOM_WHITELIST=""
@@ -131,7 +131,7 @@ while [[ $# -gt 0 ]]; do
             echo "用法: bash install.sh [选项]"
             echo "选项:"
             echo "  -p, --port <port>         指定 SSH 端口 (跳过交互询问，若与当前端口不同则自动修改)"
-            echo "  -b, --bantime <seconds>   指定封禁时长，单位秒 (默认: 86400)"
+            echo "  -b, --bantime <seconds>   指定封禁时长，单位秒 (默认: 2592000，即 30 天)"
             echo "  -m, --maxretry <count>    指定最大尝试次数 (默认: 3)"
             echo "  -w, --whitelist <ips>     指定忽略 IP 白名单，逗号或空格分隔"
             echo "  -y, --non-interactive     非交互静默安装模式 (保持当前端口并使用默认参数)"
@@ -312,7 +312,7 @@ else
     echo -e "${CYAN}----------------------------------------------------${PLAIN}"
 
     while true; do
-        echo -en "是否需要修改本机 SSH 端口？[y/N] (直接回车默认不修改): "
+        echo -en "是否需要修改本机 SSH 端口？[y/n] (直接回车默认不修改): "
         CHANGE_CHOICE=""
         read -r CHANGE_CHOICE < "$input_source" || CHANGE_CHOICE=""
         CHANGE_CHOICE=$(echo "${CHANGE_CHOICE:-n}" | tr '[:upper:]' '[:lower:]')
@@ -1419,8 +1419,8 @@ do_install() {
         return 0
     fi
     local ans
-    ans=$(ask "即将安装并启用 Fail2Ban（默认 3 次 / 10 分钟 / 24 小时，保持当前 SSH 端口）。确认安装？[y/N]: ")
-    [[ "$ans" =~ ^[yY]$ ]] || { info "已取消安装。"; return 0; }
+    ans=$(ask "即将安装并启用 Fail2Ban（默认 3 次 / 5 分钟 / 30 天，保持当前 SSH 端口）。确认安装？[y/n]（直接回车默认安装）: ")
+    [[ "$ans" =~ ^([yY]|)$ ]] || { info "已取消安装。"; return 0; }
     run_installer "$@"
     local rc=$?
     echo
@@ -1430,9 +1430,9 @@ do_install() {
         err "安装流程异常退出（返回码 $rc），请查看上面的输出。"
     fi
     if is_installed; then
-        ok "安装已完成，回到首页即可使用上方管理菜单。"
+        ok "安装已完成，再次运行脚本即可使用管理菜单。"
+        exit 0
     fi
-    pause_menu
     return 0
 }
 
