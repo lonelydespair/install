@@ -1426,6 +1426,140 @@ run_panel() {
     main_menu
 }
 
+# 检测当前 SSH 端口（优先读运行时生效配置，其次查配置文件）
+detect_current_ssh_port() {
+    local sshd_bin="" p=""
+    if command -v sshd >/dev/null 2>&1; then
+        sshd_bin="sshd"
+    elif [[ -x /usr/sbin/sshd ]]; then
+        sshd_bin="/usr/sbin/sshd"
+    fi
+    if [[ -n "$sshd_bin" ]]; then
+        p=$("$sshd_bin" -T 2>/dev/null | awk '$1 == "port" {print $2; exit}')
+    fi
+    if [[ -z "$p" ]]; then
+        p=$(grep -rhE '^[ \t]*Port[ \t]+[0-9]+' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null | awk '{print $2}' | tail -n 1)
+    fi
+    echo "${p:-22}"
+}
+
+do_change_ssh_port() {
+    local ssh_cfg="/etc/ssh/sshd_config"
+    if [[ ! -f "$ssh_cfg" ]]; then
+        err "未找到 $ssh_cfg，无法修改 SSH 端口。"
+        pause_menu
+        return 1
+    fi
+    local current_port new_port ans
+    current_port=$(detect_current_ssh_port)
+    echo "当前 SSH 端口：${current_port}"
+    new_port=$(ask "请输入新的 SSH 端口号（留空取消）: ")
+    [[ -n "$new_port" ]] || { info "已取消。"; return 0; }
+    if ! [[ "$new_port" =~ ^[0-9]+$ ]] || (( new_port < 1 || new_port > 65535 )); then
+        warn "端口号无效，请输入 1-65535 的纯数字。"
+        pause_menu
+        return 1
+    fi
+    if [[ "$new_port" == "$current_port" ]]; then
+        info "新端口与当前端口相同（$current_port），无需修改。"
+        pause_menu
+        return 0
+    fi
+    if ss -tln 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]${new_port}$"; then
+        warn "端口 ${new_port} 已被本机某个程序占用。"
+        ans=$(ask "仍要继续修改 SSH 端口吗？[y/n]: ")
+        [[ "$ans" =~ ^[yY]$ ]] || { info "已取消。"; return 0; }
+    fi
+
+    # 1. 备份配置
+    local backup_cfg="${ssh_cfg}.bak-$(date +%Y%m%d%H%M%S)"
+    if ! cp "$ssh_cfg" "$backup_cfg"; then
+        err "备份 SSH 配置失败，已中止。"
+        pause_menu
+        return 1
+    fi
+    info "已备份原 SSH 配置至: $backup_cfg"
+
+    # 2. 修改 Port 行
+    if grep -qE '^[ \t]*Port[ \t]+[0-9]+' "$ssh_cfg"; then
+        sed -i -E "s/^[ \t]*Port[ \t]+[0-9]+/Port $new_port/" "$ssh_cfg"
+    elif grep -qE '^[ \t]*#?[ \t]*Port[ \t]+[0-9]*' "$ssh_cfg"; then
+        sed -i -E "0,/^[ \t]*#?[ \t]*Port[ \t]+[0-9]*/s//Port $new_port/" "$ssh_cfg"
+    else
+        echo "Port $new_port" >> "$ssh_cfg"
+    fi
+
+    # 3. 语法校验，失败自动回滚
+    local sshd_bin=""
+    if command -v sshd >/dev/null 2>&1; then
+        sshd_bin="sshd"
+    elif [[ -x /usr/sbin/sshd ]]; then
+        sshd_bin="/usr/sbin/sshd"
+    fi
+    if [[ -n "$sshd_bin" ]] && ! "$sshd_bin" -t 2>/dev/null; then
+        cp "$backup_cfg" "$ssh_cfg"
+        err "SSH 配置语法检查未通过，已自动还原原配置。"
+        pause_menu
+        return 1
+    fi
+
+    # 4. 防火墙放行新端口
+    if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qw active; then
+        ufw allow "${new_port}/tcp" >/dev/null 2>&1 || true
+        info "已尝试在 UFW 放行 ${new_port}/tcp"
+    fi
+    if command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active firewalld >/dev/null 2>&1; then
+        firewall-cmd --permanent --add-port="${new_port}/tcp" >/dev/null 2>&1 || true
+        firewall-cmd --reload >/dev/null 2>&1 || true
+        info "已尝试在 Firewalld 放行 ${new_port}/tcp"
+    fi
+
+    # 5. 同步更新 Fail2Ban 的 SSH 端口配置并重载
+    if is_installed; then
+        local f changed=false
+        for f in /etc/fail2ban/jail.local /etc/fail2ban/jail.d/*.local; do
+            [[ -f "$f" ]] || continue
+            if grep -qE '^[ \t]*port[ \t]*=' "$f"; then
+                sed -i -E "s/^([ \t]*port[ \t]*=[ \t]*)[0-9]+/\1${new_port}/" "$f"
+                changed=true
+            fi
+        done
+        if [[ "$changed" == true ]]; then
+            if fail2ban-client reload >/dev/null 2>&1 || systemctl restart fail2ban >/dev/null 2>&1; then
+                info "已将 Fail2Ban 的保护端口同步更新为 ${new_port} 并重载。"
+            else
+                warn "Fail2Ban 端口配置已更新，但重载失败，请稍后手动重启或检查配置。"
+            fi
+        fi
+    fi
+
+    # 6. 重启 SSH 服务
+    local restarted=false
+    if command -v systemctl >/dev/null 2>&1; then
+        for svc in ssh sshd; do
+            if systemctl is-active "$svc" >/dev/null 2>&1 || systemctl is-enabled "$svc" >/dev/null 2>&1; then
+                if systemctl restart "$svc" 2>/dev/null; then
+                    restarted=true
+                    break
+                fi
+            fi
+        done
+        if [[ "$restarted" == "false" ]]; then
+            systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || true
+        fi
+    elif command -v service >/dev/null 2>&1; then
+        service ssh restart 2>/dev/null || service sshd restart 2>/dev/null || true
+    fi
+
+    echo
+    ok "SSH 端口已修改为: ${new_port}"
+    warn "【重要】当前登录会话不会断开；请勿关闭当前窗口，先新开一个窗口测试："
+    warn "  ssh -p ${new_port} $(whoami)@<服务器IP>"
+    warn "注意：云服务器还需在厂商控制台安全组放行 ${new_port}/tcp，否则新端口无法连接。"
+    pause_menu
+    return 0
+}
+
 do_install() {
     if is_installed; then
         info "已安装 Fail2Ban，直接使用现有配置，不会重新生成。"
@@ -1577,10 +1711,11 @@ main_menu() {
         echo "  4. IP 与白名单"
         echo "  5. 日志与诊断"
         echo "  6. 服务管理"
-        echo "  7. 卸载 Fail2Ban"
+        echo "  7. 修改 SSH 端口"
+        echo "  8. 卸载 Fail2Ban"
         echo "  0. 退出"
         echo "----------------------------------------------------"
-        choice=$(ask "请选择 [0-7]: ")
+        choice=$(ask "请选择 [0-8]: ")
         echo
         case "$choice" in
             2|3|4|5|6)
@@ -1598,10 +1733,11 @@ main_menu() {
                 esac
                 ;;
             1) do_install ;;
-            7) do_uninstall; exit 0 ;;
+            7) do_change_ssh_port ;;
+            8) do_uninstall; exit 0 ;;
             0|q|Q) exit 0 ;;
             "") ;;
-            *) warn "无效选项，请输入 0-7。"; pause_menu ;;
+            *) warn "无效选项，请输入 0-8。"; pause_menu ;;
         esac
     done
 }
