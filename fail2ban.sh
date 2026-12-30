@@ -474,8 +474,8 @@ maxretry = ${DEFAULT_MAXRETRY}
 # 日志检索后端
 backend = ${BACKEND}
 
-# 默认封禁动作
-banaction = iptables-multiport
+# 默认封禁动作（全端口封禁：被封 IP 无法访问本机任何端口）
+banaction = iptables-allports
 banaction_allports = iptables-allports
 
 [sshd]
@@ -599,7 +599,7 @@ maxretry = 5
 bantime = 600
 findtime = 3600
 backend = auto
-banaction = iptables-multiport
+banaction = iptables-allports
 ignoreip = 127.0.0.1/8
 EOF
             fi
@@ -987,6 +987,18 @@ whitelist_without() {
     printf '%s\n' "$result"
 }
 
+view_whitelist() {
+    echo -e "\n${BLUE}--- 当前白名单（${TARGET_JAIL}）---${PLAIN}"
+    local list
+    if list=$(fail2ban-client get "$TARGET_JAIL" ignoreip 2>/dev/null); then
+        printf '%s\n' "$list" | sed -n 's/^[| `+-]* //p'
+    else
+        echo -e "${YELLOW}无法读取生效中的白名单。${PLAIN}"
+    fi
+    echo -e "----------------------------------------------"
+    pause_panel
+}
+
 remove_whitelist() {
     local current entry updated confirm
     current=$(runtime_whitelist) || { message 'Cannot read active whitelist.' '无法读取生效中的白名单。'; pause_panel; return 1; }
@@ -1275,10 +1287,12 @@ menu_category() {
                 message 'IP and whitelist management' 'IP 与白名单'
                 message '  1. Unban IP
   2. Add whitelist entry
-  3. Remove whitelist entry' \
+  3. Remove whitelist entry
+  4. View whitelist' \
                     '  1. 手动解封 IP
   2. 添加白名单
-  3. 删除白名单' ;;
+  3. 删除白名单
+  4. 查看白名单' ;;
             diagnostics)
                 message 'Logs and diagnostics' '日志与诊断'
                 message '  1. Ban statistics
@@ -1311,6 +1325,7 @@ menu_category() {
             addresses:1) unban_ip ;;
             addresses:2) add_whitelist ;;
             addresses:3) remove_whitelist ;;
+            addresses:4) view_whitelist ;;
             diagnostics:1) ban_statistics ;;
             diagnostics:2) view_logs ;;
             diagnostics:3) log_diagnostic ;;
