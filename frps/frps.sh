@@ -1531,7 +1531,7 @@ run_action() {
 service_ctl() {
     local act="$1" rc=0
     if ! is_frps_installed; then
-        echo "尚未安装 frps，请先选择「安装 / 重装 frps」。"
+        echo "尚未安装 frps，请先选择「安装 frps」。"
         return 1
     fi
     case "$act" in
@@ -1589,7 +1589,7 @@ interactive_menu() {
         fun_frps
         show_menu_status
         echo "----------------------------------------------------"
-        echo "  1. 安装 / 重装 frps"
+        echo "  1. 安装 frps"
         echo "  2. 修改配置"
         echo "  3. 查看运行信息"
         echo "  4. 升级"
