@@ -98,7 +98,7 @@ err()   { echo -e "${RED}[ERROR]${PLAIN} $*" >&2; }
 
 # 默认安全参数
 DEFAULT_BANTIME=2592000   # 封禁时长：30天 (秒)
-DEFAULT_FINDTIME=300      # 统计周期：5分钟 (秒)
+DEFAULT_FINDTIME=600      # 统计周期：10分钟 (秒)
 DEFAULT_MAXRETRY=3        # 最大失败次数：3次
 CUSTOM_PORT=""
 CUSTOM_WHITELIST=""
