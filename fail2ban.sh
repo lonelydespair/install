@@ -474,8 +474,8 @@ maxretry = ${DEFAULT_MAXRETRY}
 # 日志检索后端
 backend = ${BACKEND}
 
-# 默认封禁动作（全端口封禁：被封 IP 无法访问本机任何端口）
-banaction = iptables-allports
+# 默认封禁动作（仅封禁 SSH 端口，其他端口不受影响）
+banaction = iptables-multiport
 banaction_allports = iptables-allports
 
 [sshd]
@@ -599,7 +599,7 @@ maxretry = 5
 bantime = 600
 findtime = 3600
 backend = auto
-banaction = iptables-allports
+banaction = iptables-multiport
 ignoreip = 127.0.0.1/8
 EOF
             fi
